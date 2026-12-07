@@ -96,6 +96,17 @@ def marker_svg(model,selected):
         ET.SubElement(tag,"polygon",fill="none",stroke="#233a43",points=pairs(item["contour"]),attrib={"stroke-width":".34"})
         ET.SubElement(tag,"polygon",fill="none",stroke="#697f91",points=pairs(item["seam"]),
                       attrib={"stroke-width":".27","stroke-dasharray":"3 2"})
+        for opening in item.get("openings",()):
+            hole=ET.SubElement(tag,"g",attrib={"class":"opening","data-opening":opening["opening"]})
+            ET.SubElement(hole,"polygon",fill="none",stroke="#233a43",points=pairs(opening["contour"]),
+                          attrib={"stroke-width":".34"})
+            ET.SubElement(hole,"polygon",fill="none",stroke="#697f91",points=pairs(opening["seam"]),
+                          attrib={"stroke-width":".27","stroke-dasharray":"3 2"})
+            for notch in opening["notches"]:
+                stroke=ET.SubElement(hole,"line",x1=fmt(notch["tip"][0]),y1=fmt(notch["tip"][1]),
+                                     x2=fmt(notch["rim"][0]),y2=fmt(notch["rim"][1]),stroke="#9d5b43",
+                                     attrib={"stroke-width":".35"})
+                ET.SubElement(stroke,"title").text=notch["name"]
         for notch in item["notches"]:
             stroke=ET.SubElement(tag,"line",x1=fmt(notch["tip"][0]),y1=fmt(notch["tip"][1]),
                                  x2=fmt(notch["rim"][0]),y2=fmt(notch["rim"][1]),stroke="#9d5b43",attrib={"stroke-width":".35"})

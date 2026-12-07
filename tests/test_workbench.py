@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 import tempfile
@@ -108,3 +109,85 @@ class WorkbenchTests(unittest.TestCase):
         row = self.project.matches[0]
         with self.assertRaisesRegex(ValueError, "different pieces"):
             self.project.edit_match(replace(row, left=row.right))
+
+    def test_sample_loads_a_chest_opening_with_its_own_grade(self):
+        front = self.project.pieces["front"]
+        self.assertEqual(tuple(item.id for item in front.openings), ("chest-keyhole",))
+        opening = front.openings[0]
+        self.assertEqual(len(opening.edges), 4)
+        small = grading.resolve(self.project, "S")["front"].openings[0]
+        base = grading.resolve(self.project, "M")["front"].openings[0]
+        # S carries its own keyhole deltas while M keeps authored coordinates.
+        self.assertEqual(base.points["key-right"], (76, 52))
+        self.assertEqual(small.points["key-right"], (72, 49))
+
+    def test_inner_allowance_grows_into_the_hole_and_mark_sits_on_cut_line(self):
+        proof = patterns.prepare(self.project, "M")
+        self.assertFalse(proof.issues)
+        cut = proof.cuts["front"]
+        opening = cut.openings[0]
+        self.assertLess(abs(cutting.signed_area(opening.contour)),
+                        abs(cutting.signed_area(opening.seam)))
+        # Every inner cut vertex stays inside the inner sewing ring.
+        self.assertTrue(all(cutting.inside(point, opening.seam) for point in opening.contour))
+        notch = opening.notches[0]
+        self.assertAlmostEqual(math.dist(notch.stitch_point, notch.rim),
+                               self.project.pieces["front"].allowance)
+        self.assertAlmostEqual(math.dist(notch.tip, notch.rim), 3)
+        self.assertLessEqual(cutting.ring_gap(opening.contour, cut.contour), float("inf"))
+        self.assertGreater(cutting.ring_gap(opening.contour, cut.contour), 0)
+
+    def test_opening_point_edits_are_independent_per_size(self):
+        edited = self.project.edit_point("S", "front", "key-top", (-12, -10))
+        small = grading.resolve(edited, "S")["front"].openings[0].points["key-top"]
+        medium = grading.resolve(edited, "M")["front"].openings[0].points["key-top"]
+        self.assertEqual(small, (40, 20))
+        self.assertEqual(medium, (52, 30))
+        # Base-size opening edits move the shared origin, like outer points.
+        lifted = self.project.edit_point("M", "front", "key-top", (52, 24))
+        self.assertEqual(
+            grading.resolve(lifted, "M")["front"].openings[0].points["key-top"], (52, 24))
+
+    def test_crushed_inner_ring_blocks_only_its_size_and_focuses_the_preview(self):
+        crushed = self.project.edit_point("L", "front", "key-right", (-22, 0))
+        crushed = crushed.edit_point("L", "front", "key-left", (22, 0))
+        crushed = crushed.edit_point("L", "front", "key-bottom", (0, -24))
+        crushed = crushed.edit_point("L", "front", "key-top", (0, 20))
+        blocked = patterns.prepare(crushed, "L")
+        self.assertIn("front", blocked.issues)
+        alert = blocked.alerts["front"][0]
+        self.assertEqual(alert.opening_id, "chest-keyhole")
+        self.assertIsNotNone(alert.focus)
+        for size in ("S", "M"):
+            proof = patterns.prepare(crushed, size)
+            self.assertFalse(proof.issues)
+            patterns.svg(proof)
+            self.assertEqual(proof.cuts["front"].contour,
+                             patterns.prepare(self.project, size).cuts["front"].contour)
+        with self.assertRaises(cutting.CutError):
+            patterns.svg(blocked)
+
+    def test_inner_ring_touching_the_outer_outline_is_reported_per_size(self):
+        touching = self.project.edit_point("L", "front", "key-left", (-60, 4))
+        blocked = patterns.prepare(touching, "L")
+        self.assertTrue(blocked.alerts["front"])
+        self.assertFalse(patterns.prepare(touching, "M").issues)
+
+    def test_export_svg_draws_inner_rings_and_notches(self):
+        root = ET.fromstring(patterns.svg(patterns.prepare(self.project, "M")))
+        opening = root.find(".//s:g[@class='opening']", NS)
+        self.assertIsNotNone(opening)
+        self.assertEqual(opening.attrib["data-opening"], "chest-keyhole")
+        self.assertIsNotNone(opening.find("s:polygon[@class='cut opening-cut']", NS))
+        self.assertIsNotNone(opening.find("s:path[@class='sew opening-sew']", NS))
+        self.assertTrue(opening.findall("s:polyline[@class='notch']", NS))
+
+    def test_openings_survive_json_round_trip_and_reject_duplicate_points(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "opening.json"
+            model.save(self.project, path)
+            self.assertEqual(model.load(path), self.project)
+        raw = json.loads(Path(SAMPLE).read_text(encoding="utf-8"))
+        raw["pieces"][0]["openings"][0]["points"]["neck"] = [1, 1]
+        with self.assertRaisesRegex(ValueError, "unique across"):
+            model.decode(raw)

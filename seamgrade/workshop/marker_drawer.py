@@ -126,6 +126,12 @@ class MarkerDrawer(ttk.Frame):
             canvas.create_rectangle(*coordinates([(x,y),(x+w,y+h)]),outline="#868870",dash=(4,2),tags=("clearance",))
             ink=INKS[number%len(INKS)]
             canvas.create_polygon(*coordinates(entry["contour"]),fill=ink,outline="#2f4944",width=1.4,tags=("cut",))
+            for opening in entry.get("openings",()):
+                canvas.create_polygon(*coordinates(opening["contour"]),fill="#efe1c7",outline="#2f4944",
+                                      width=1.4,tags=("opening",))
+                canvas.create_line(*coordinates(opening["seam"]),fill="#697f91",dash=(3,2),tags=("opening-seam",))
+                for notch in opening["notches"]:
+                    canvas.create_line(*coordinates([notch["tip"],notch["rim"]]),fill="#924934",width=1.7,tags=("notch",))
             for notch in entry["notches"]:
                 canvas.create_line(*coordinates([notch["tip"],notch["rim"]]),fill="#924934",width=1.7,tags=("notch",))
             a,b=coordinates([(x+w/2,y+h/2)])

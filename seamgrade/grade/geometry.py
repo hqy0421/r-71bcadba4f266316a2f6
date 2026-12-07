@@ -4,7 +4,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 import math
 
-from seamgrade.model import Point, Piece, Project
+from seamgrade.model import Opening, Point, Piece, Project
 
 
 def add(a: Point, b: Point) -> Point:
@@ -73,14 +73,44 @@ class Trace:
 
 
 @dataclass(frozen=True)
+class GradedOpening:
+    opening: "Opening"
+    points: dict[str, Point]
+    traces: dict[str, Trace]
+
+    def ring(self):
+        return tuple(point for edge in self.opening.edges
+                     for point in self.traces[edge.id].points[:-1])
+
+
+@dataclass(frozen=True)
 class GradedPiece:
     piece: Piece
     size: str
     points: dict[str, Point]
     traces: dict[str, Trace]
+    openings: tuple[GradedOpening, ...] = ()
 
     def ring(self):
         return tuple(point for edge in self.piece.edges for point in self.traces[edge.id].points[:-1])
+
+    def trace_owner(self, edge_id: str):
+        """Return the graded ring (outer or opening) that owns an edge id."""
+        if edge_id in self.traces:
+            return self, None
+        for opening in self.openings:
+            if edge_id in opening.traces:
+                return opening, opening.opening.id
+        raise KeyError(edge_id)
+
+
+def resolve_ring(edges, points):
+    traces = {}
+    for edge in edges:
+        a, b = points[edge.start], points[edge.end]
+        polyline = flatten(a, points[edge.control], b) if edge.control else (a, b)
+        traces[edge.id] = Trace.measure(polyline)
+    return traces
 
 
 def resolve(project: Project, size: str) -> dict[str, GradedPiece]:
@@ -90,10 +120,12 @@ def resolve(project: Project, size: str) -> dict[str, GradedPiece]:
     for key, piece in project.pieces.items():
         points = {name: add(point, project.offset(size, key, name))
                   for name, point in piece.points.items()}
-        traces = {}
-        for edge in piece.edges:
-            a, b = points[edge.start], points[edge.end]
-            polyline = flatten(a, points[edge.control], b) if edge.control else (a, b)
-            traces[edge.id] = Trace.measure(polyline)
-        result[key] = GradedPiece(piece, size, points, traces)
+        traces = resolve_ring(piece.edges, points)
+        openings = []
+        for opening in piece.openings:
+            inner_points = {name: add(point, project.offset(size, key, name))
+                            for name, point in opening.points.items()}
+            openings.append(GradedOpening(
+                opening, inner_points, resolve_ring(opening.edges, inner_points)))
+        result[key] = GradedPiece(piece, size, points, traces, tuple(openings))
     return result

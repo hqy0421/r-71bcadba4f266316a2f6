@@ -136,7 +136,11 @@ class Desk(ttk.Frame):
 
     def piece_changed(self, event=None):
         key = self.piece_ids[self.piece_box.current()]
-        self.point_box["values"] = tuple(self.project.pieces[key].points)
+        piece = self.project.pieces[key]
+        self.point_owners = piece.point_locations()
+        values = tuple(piece.points) + tuple(
+            f"{name} · {opening.name}" for opening in piece.openings for name in opening.points)
+        self.point_box["values"] = values
         self.point_box.current(0)
         self.size_changed()
 
@@ -146,12 +150,25 @@ class Desk(ttk.Frame):
         self.point_changed()
         self.refresh_walk()
 
+    def selected_point_name(self):
+        value = self.point.get()
+        return value.split(" · ", 1)[0] if value else value
+
     def point_changed(self, event=None):
         key = self.piece_ids[self.piece_box.current()]
-        point = self.point.get()
+        point = self.selected_point_name()
         size = self.size_box.get()
+        piece = self.project.pieces[key]
         base = size == self.project.base
-        x, y = self.project.pieces[key].points[point] if base else self.project.offset(size, key, point)
+        if base:
+            owner, opening_id = self.point_owners[point]
+            if owner == "outer":
+                x, y = piece.points[point]
+            else:
+                opening = next(item for item in piece.openings if item.id == opening_id)
+                x, y = opening.points[point]
+        else:
+            x, y = self.project.offset(size, key, point)
         self.point_label.set("Base X / Y (mm)" if base else "Base-relative ΔX / ΔY (mm)")
         self.dx.set(f"{x:.8g}")
         self.dy.set(f"{y:.8g}")
@@ -161,7 +178,8 @@ class Desk(ttk.Frame):
         try:
             value = (float(self.dx.get()), float(self.dy.get()))
             key = self.piece_ids[self.piece_box.current()]
-            revised = self.project.edit_point(self.size_box.get(), key, self.point.get(), value)
+            revised = self.project.edit_point(
+                self.size_box.get(), key, self.selected_point_name(), value)
         except ValueError as exc:
             self.status.set(str(exc))
             return
@@ -235,10 +253,18 @@ class Desk(ttk.Frame):
         self.root.title(f"SeamGrade | {self.project.name}{' *' if self.dirty else ''}")
         if self.proof.issues:
             details = " · ".join(f"{key}: {error}" for key, error in self.proof.issues.items())
-            self.status.set(f"Export blocked · {details}")
+            focused = [alert for alerts in self.proof.alerts.values() for alert in alerts]
+            if focused:
+                where = " · ".join(f"{alert.piece}/{alert.name}" for alert in focused)
+                self.status.set(f"Export blocked · {details} · preview centred on {where}")
+            else:
+                self.status.set(f"Export blocked · {details}")
         else:
             review = sum(not walk.fits for walk in self.proof.walks.values())
-            self.status.set(f"{self.proof.size} · {len(self.proof.cuts)} cut pieces · {review} seam(s) to review")
+            openings = sum(len(cut.openings) for cut in self.proof.cuts.values())
+            inner = f" · {openings} inner ring(s)" if openings else ""
+            self.status.set(
+                f"{self.proof.size} · {len(self.proof.cuts)} cut pieces{inner} · {review} seam(s) to review")
 
     def walk_cursor(self, value=None):
         self.cursor_label.configure(text=f"From paired start · {self.distance.get():.1f} mm")
@@ -262,6 +288,12 @@ class Desk(ttk.Frame):
         def coords(key, points):
             return [value for point in points for value in xy(key, point)]
 
+        def draw_notches(marks):
+            for notch in marks:
+                canvas.create_line(*coords(key, (notch.tip, notch.rim)), fill=MARK, width=2)
+                x, y = xy(key, notch.stitch_point)
+                canvas.create_text(x + 3, y - 3, text=notch.name, anchor="sw", fill=MARK)
+
         for key, piece in self.proof.pieces.items():
             cut = self.proof.cuts.get(key)
             shape = cut.contour if cut else tuple(piece.points.values())
@@ -272,13 +304,31 @@ class Desk(ttk.Frame):
             if cut:
                 canvas.create_polygon(*coords(key, cut.contour), fill="white",
                                       outline=INK, width=2 if key == selected else 1)
-                for notch in cut.notches:
-                    canvas.create_line(*coords(key, (notch.tip, notch.rim)), fill=MARK, width=2)
-                    x, y = xy(key, notch.stitch_point)
-                    canvas.create_text(x + 3, y - 3, text=notch.name, anchor="sw", fill=MARK)
+                draw_notches(cut.notches)
+                for cut_opening in cut.openings:
+                    canvas.create_polygon(*coords(key, cut_opening.contour), fill=PAPER,
+                                          outline=INK, width=2 if key == selected else 1)
+                    graded_opening = next(item for item in piece.openings
+                                          if item.opening.id == cut_opening.opening_id)
+                    ring = graded_opening.ring()
+                    canvas.create_line(*coords(key, ring + ring[:1]), fill=SEW, dash=(4, 3))
+                    draw_notches(cut_opening.notches)
             for trace in piece.traces.values():
                 if len(trace.points) > 1:
                     canvas.create_line(*coords(key, trace.points), fill=SEW if cut else MARK, dash=(4, 3))
+            if not cut:
+                for graded_opening in piece.openings:
+                    ring = graded_opening.ring()
+                    canvas.create_line(*coords(key, ring + ring[:1]), fill=MARK, dash=(4, 3), width=2)
+
+        for alert in (item for alerts in self.proof.alerts.values() for item in alerts):
+            if alert.focus is not None:
+                x, y = xy(alert.piece, alert.focus)
+                radius = 16
+                canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
+                                   outline=MARK, width=3)
+                canvas.create_text(x, y - radius - 4, text=f"✕ {alert.name}", fill=MARK,
+                                   anchor="s", font=("TkDefaultFont", 10, "bold"))
 
         row = self.selected_match()
         if row and row.id in self.proof.walks:
@@ -292,15 +342,26 @@ class Desk(ttk.Frame):
                 canvas.create_oval(x - 5, y - 5, x + 5, y + 5, outline=PAIR[index], fill="white", width=2)
 
         active = self.proof.pieces[selected]
-        for name, point in active.points.items():
-            x, y = xy(selected, point)
-            highlight = name == self.point.get()
-            handle = canvas.create_rectangle(x - 4, y - 4, x + 4, y + 4,
-                                             fill=INK if highlight else "white", outline=INK)
-            canvas.tag_bind(handle, "<Button-1>", lambda _, n=name: self.choose_point(n))
+        chosen = self.selected_point_name()
+
+        def handles(points):
+            for name, point in points.items():
+                x, y = xy(selected, point)
+                highlight = name == chosen
+                handle = canvas.create_rectangle(x - 4, y - 4, x + 4, y + 4,
+                                                 fill=INK if highlight else "white", outline=INK)
+                canvas.tag_bind(handle, "<Button-1>", lambda _, n=name: self.choose_point(n))
+
+        handles(active.points)
+        for graded_opening in active.openings:
+            handles(graded_opening.points)
 
     def choose_point(self, name):
-        self.point.set(name)
+        values = self.point_box["values"]
+        for index, value in enumerate(values):
+            if value == name or value.startswith(f"{name} · "):
+                self.point_box.current(index)
+                break
         self.point_changed()
 
     def confirm_close(self):

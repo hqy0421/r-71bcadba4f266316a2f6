@@ -64,6 +64,45 @@ def check(directory):
         assert app.proof.pieces["back"].points["side-curve"] == (-26, 87)
         assert app.walk_label.get().startswith("Fits")
 
+        # The chest keyhole is an independently graded closed inner ring.
+        choose(root, app.piece_box, app.piece_box["values"][0])
+        opening_choice = next(value for value in app.point_box["values"]
+                              if value.startswith("key-top · "))
+        choose(root, app.point_box, opening_choice)
+        assert app.selected_point_name() == "key-top"
+        assert "ΔX" in app.point_label.get()
+        app.x_entry.delete(0, "end")
+        app.x_entry.insert(0, "0")
+        app.point_button.invoke()
+        root.update()
+        assert app.proof.pieces["front"].openings[0].points["key-top"] == (52, 26)
+        assert "inner ring" in app.status.get()
+        assert not app.proof.issues
+
+        # Crushing this size's keyhole blocks only L and centres the preview on it.
+        for name, value in (("key-right", (-22, 0)), ("key-left", (22, 0)),
+                            ("key-bottom", (0, -24)), ("key-top", (0, 20))):
+            choose(root, app.point_box, next(v for v in app.point_box["values"]
+                                             if v.startswith(name + " · ")))
+            app.x_entry.delete(0, "end")
+            app.x_entry.insert(0, str(value[0]))
+            app.y_entry.delete(0, "end")
+            app.y_entry.insert(0, str(value[1]))
+            app.point_button.invoke()
+        root.update()
+        assert "front" in app.proof.issues
+        assert app.proof.alerts["front"][0].opening_id == "chest-keyhole"
+        assert "Chest keyhole" in app.status.get()
+        blocked_svg = directory / "blocked-L.svg"
+        with patch("seamgrade.desk.filedialog.asksaveasfilename", return_value=str(blocked_svg)), \
+                patch("seamgrade.desk.messagebox.showerror") as error_box:
+            button(app, "Export SVG…").invoke()
+        assert error_box.called
+        assert not blocked_svg.exists()
+        choose(root, app.size_box, "M")
+        assert not app.proof.issues
+        choose(root, app.size_box, "L")
+
         sheet = ET.parse(svg_path).getroot()
         assert sheet.attrib["width"].endswith("mm")
         namespace = {"s": "http://www.w3.org/2000/svg"}

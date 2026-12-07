@@ -24,6 +24,16 @@ class Notch:
 
 
 @dataclass(frozen=True)
+class Opening:
+    """A closed inner ring (cut-out). Its points are graded independently of the outer ring."""
+    id: str
+    name: str
+    points: dict[str, Point]
+    edges: tuple[Edge, ...]
+    notches: tuple[Notch, ...] = ()
+
+
+@dataclass(frozen=True)
 class Piece:
     id: str
     name: str
@@ -31,6 +41,15 @@ class Piece:
     edges: tuple[Edge, ...]
     notches: tuple[Notch, ...]
     allowance: float
+    openings: tuple[Opening, ...] = ()
+
+    def point_locations(self):
+        """Map every editable point name to the ring that owns it."""
+        owners = {name: ("outer", None) for name in self.points}
+        for opening in self.openings:
+            for name in opening.points:
+                owners[name] = ("opening", opening.id)
+        return owners
 
 
 @dataclass(frozen=True)
@@ -65,11 +84,17 @@ class Project:
 
     def edit_point(self, size: str, piece: str, point: str, value: Point) -> "Project":
         original = self.pieces[piece]
-        if point not in original.points or size not in self.sizes:
+        if point not in original.point_locations() or size not in self.sizes:
             raise ValueError("Select an existing point and size")
         value = vector(value, "point")
         if size == self.base:
-            updated = replace(original, points={**original.points, point: value})
+            if point in original.points:
+                updated = replace(original, points={**original.points, point: value})
+            else:
+                opening = next(item for item in original.openings if point in item.points)
+                updated = replace(original, openings=tuple(
+                    replace(item, points={**item.points, point: value}) if item.id == opening.id else item
+                    for item in original.openings))
             return replace(self, pieces={**self.pieces, piece: updated})
         layer = self.deltas.get(size, {})
         points = layer.get(piece, {})
@@ -111,29 +136,45 @@ def unique(items):
     return items
 
 
-def read_piece(raw):
-    points = {label(key): vector(value, "coordinate") for key, value in raw["points"].items()}
+def read_ring(edges_raw, points, notch_raw):
     edges = tuple(Edge(label(item["id"]), label(item["start"]), label(item["end"]),
                        label(item["control"]) if "control" in item else None)
-                  for item in raw["edges"])
+                  for item in edges_raw)
     edge_ids = set(unique([edge.id for edge in edges]))
     if len(edges) < 3:
-        raise ValueError("A piece needs at least three edges")
+        raise ValueError("A closed ring needs at least three edges")
     for index, edge in enumerate(edges):
         if edge.start == edge.end or edge.end != edges[(index + 1) % len(edges)].start:
-            raise ValueError("Piece edges must be a directed closed ring")
+            raise ValueError("Ring edges must be a directed closed ring")
         if edge.start not in points or edge.end not in points or (
             edge.control and edge.control not in points
         ):
             raise ValueError("An edge refers to an unknown point")
     notches = tuple(Notch(label(item["name"]), label(item["edge"]),
                           number(item["fraction"], "notch fraction", 0.0001, 0.9999))
-                     for item in raw.get("notches", []))
+                     for item in notch_raw)
     unique([(item.edge, item.name) for item in notches])
     if any(n.edge not in edge_ids for n in notches):
         raise ValueError("A notch refers to an unknown edge")
+    return edges, notches
+
+
+def read_opening(raw):
+    points = {label(key): vector(value, "coordinate") for key, value in raw["points"].items()}
+    edges, notches = read_ring(raw["edges"], points, raw.get("notches", []))
+    return Opening(label(raw["id"]), label(raw["name"]), points, edges, notches)
+
+
+def read_piece(raw):
+    points = {label(key): vector(value, "coordinate") for key, value in raw["points"].items()}
+    edges, notches = read_ring(raw["edges"], points, raw.get("notches", []))
+    openings = tuple(read_opening(item) for item in raw.get("openings", []))
+    unique([item.id for item in openings])
+    inner_names = [name for opening in openings for name in opening.points]
+    if any(name in points for name in inner_names) or len(inner_names) != len(set(inner_names)):
+        raise ValueError("Point identifiers must be unique across the outer ring and every inner ring")
     return Piece(label(raw["id"]), label(raw["name"]), points, edges, notches,
-                 number(raw["allowance"], "allowance", 0, 60))
+                 number(raw["allowance"], "allowance", 0, 60), openings)
 
 
 def validate_match(entry, pieces):
@@ -167,7 +208,7 @@ def decode(raw):
             raise ValueError("Deltas must refer to a non-base size")
         deltas[size] = {}
         for key, points in layer.items():
-            if key not in pieces or not points.keys() <= pieces[key].points.keys():
+            if key not in pieces or not points.keys() <= pieces[key].point_locations().keys():
                 raise ValueError("Delta refers to an unknown piece or point")
             deltas[size][key] = {k: vector(v, "delta") for k, v in points.items()}
     matches = tuple(
@@ -188,18 +229,29 @@ def load(path: Path) -> Project:
         raise ValueError("Malformed SeamGrade project") from exc
 
 
+def encode_ring(edges, notches):
+    rows = []
+    for edge in edges:
+        row = {"id": edge.id, "start": edge.start, "end": edge.end}
+        if edge.control is not None:
+            row["control"] = edge.control
+        rows.append(row)
+    return rows, [vars(item) for item in notches]
+
+
 def encode(project: Project):
     pieces = []
     for piece in project.pieces.values():
-        edges = []
-        for edge in piece.edges:
-            row = {"id": edge.id, "start": edge.start, "end": edge.end}
-            if edge.control is not None:
-                row["control"] = edge.control
-            edges.append(row)
+        edges, notch_rows = encode_ring(piece.edges, piece.notches)
+        openings = []
+        for opening in piece.openings:
+            inner_edges, inner_notches = encode_ring(opening.edges, opening.notches)
+            openings.append({"id": opening.id, "name": opening.name,
+                             "points": opening.points, "edges": inner_edges,
+                             "notches": inner_notches})
         pieces.append({"id": piece.id, "name": piece.name, "points": piece.points,
                        "allowance": piece.allowance, "edges": edges,
-                       "notches": [vars(item) for item in piece.notches]})
+                       "notches": notch_rows, "openings": openings})
     matches = [dict(id=row.id, name=row.name, left=[row.left.piece, row.left.edge],
                     right=[row.right.piece, row.right.edge], reverse=row.reverse,
                     tolerance=row.tolerance) for row in project.matches]

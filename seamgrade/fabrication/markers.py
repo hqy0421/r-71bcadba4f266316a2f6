@@ -115,12 +115,22 @@ def _record(request,cut,index,slot,corner,turn,margin,width,height):
         x,y=vector_for(point,turn)
         return x+shift[0],y+shift[1]
 
+    openings=tuple({
+        "opening":opening.opening_id,"name":opening.name,
+        "contour":tuple(pose(pt) for pt in opening.contour),
+        "seam":tuple(pose(pt) for pt in opening.seam),
+        "notches":[{"name":notch.name,"tip":pose(notch.tip),"rim":pose(notch.rim)}
+                   for notch in opening.notches],
+    } for opening in cut.openings)
+    kept_area=abs(signed_area(cut.contour))-sum(
+        abs(signed_area(opening.contour)) for opening in cut.openings)
     return {
         "line":request["id"],"piece":request["piece"],"size":request["size"],"copy":index,
         "name":cut.graded.piece.name,"turn":turn,"x":slot.x,"y":slot.y,"width":width,"height":height,
         "contour":tuple(pose(pt) for pt in cut.contour),"seam":tuple(pose(pt) for pt in cut.seam),
         "notches":[{"name":notch.name,"tip":pose(notch.tip),"rim":pose(notch.rim)} for notch in cut.notches],
-        "area":abs(signed_area(cut.contour)),
+        "openings":openings,
+        "area":kept_area,
     }
 
 

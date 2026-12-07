@@ -1,11 +1,20 @@
 """Prepare a size proof and write a true-scale SVG cutting sheet."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from seamgrade import cutting, grading, walking
 from seamgrade.model import Point, Project, write_text
+
+
+@dataclass(frozen=True)
+class OpeningAlert:
+    piece: str
+    opening_id: str
+    name: str
+    reason: str
+    focus: Point | None
 
 
 @dataclass(frozen=True)
@@ -16,23 +25,41 @@ class Proof:
     cuts: dict[str, cutting.CutPiece]
     issues: dict[str, str]
     walks: dict[str, walking.Walk]
+    alerts: dict[str, tuple[OpeningAlert, ...]] = field(default_factory=dict)
 
 
 def prepare(project: Project, size: str) -> Proof:
     pieces = grading.resolve(project, size)
-    cuts, issues = {}, {}
+    cuts, issues, alerts = {}, {}, {}
     for key, piece in pieces.items():
         try:
             cuts[key] = cutting.build(piece)
+        except cutting.OpeningError as exc:
+            issues[key] = str(exc)
+            alerts[key] = (OpeningAlert(key, exc.opening_id, exc.name or exc.opening_id,
+                                        str(exc), exc.focus),)
         except cutting.CutError as exc:
             issues[key] = str(exc)
     walks = {row.id: walking.compare(row, pieces) for row in project.matches}
-    return Proof(project, size, pieces, cuts, issues, walks)
+    return Proof(project, size, pieces, cuts, issues, walks, alerts)
 
 
 def bounds(points):
     xs, ys = zip(*points)
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _piece_shapes(key, proof):
+    """Every ring that contributes to a piece's footprint, including inner cut-outs."""
+    if key in proof.cuts:
+        cut = proof.cuts[key]
+        shapes = [cut.contour]
+        shapes.extend(opening.contour for opening in cut.openings)
+        return shapes
+    piece = proof.pieces[key]
+    shapes = [tuple(piece.points.values())]
+    shapes.extend(opening.ring() for opening in piece.openings)
+    return shapes
 
 
 def arrange(proof):
@@ -41,8 +68,8 @@ def arrange(proof):
     x, bottom = gap, top
     offsets = {}
     for key, piece in proof.pieces.items():
-        shape = proof.cuts[key].contour if key in proof.cuts else tuple(piece.points.values())
-        left, upper, right, lower = bounds(shape)
+        points = [point for shape in _piece_shapes(key, proof) for point in shape]
+        left, upper, right, lower = bounds(points)
         offsets[key] = x - left, top - upper
         x += max(70, right - left) + gap
         bottom = max(bottom, top + lower - upper)
@@ -57,9 +84,8 @@ def pairs(points):
     return " ".join(f"{fmt(x)},{fmt(y)}" for x, y in points)
 
 
-def curve_path(graded):
-    edges = graded.piece.edges
-    points = graded.points
+def curve_path(owner, points):
+    edges = owner.edges
     steps = [f"M {pairs([points[edges[0].start]])}"]
     for edge in edges:
         end = points[edge.end]
@@ -70,9 +96,37 @@ def curve_path(graded):
     return " ".join([*steps, "Z"])
 
 
+def outer_curve_path(graded):
+    return curve_path(graded.piece, graded.points)
+
+
 def text_at(parent, x, y, value, size=4):
     ET.SubElement(parent, "text", x=fmt(x), y=fmt(y), fill="#172c37",
                   **{"font-size": str(size), "font-family": "sans-serif"}).text = value
+
+
+def notch_stroke(group, notch):
+    ET.SubElement(group, "polyline", {
+        "class": "notch", "data-edge": notch.edge, "data-name": notch.name,
+        "points": pairs([notch.tip, notch.rim]), "fill": "none",
+        "stroke": "#8d402d", "stroke-width": ".4"})
+    x, y = notch.stitch_point
+    text_at(group, x + 2, y - 2, notch.name, 3)
+
+
+def opening_group(parent, cut_opening, graded_opening, size):
+    group = ET.SubElement(parent, "g", {"class": "opening",
+                                        "data-opening": cut_opening.opening_id,
+                                        "data-size": size})
+    ET.SubElement(group, "polygon", {"class": "cut opening-cut",
+                                     "points": pairs(cut_opening.contour),
+                                     "fill": "none", "stroke": "#172c37", "stroke-width": ".35"})
+    ET.SubElement(group, "path", {"class": "sew opening-sew",
+                                  "d": curve_path(graded_opening.opening, graded_opening.points),
+                                  "fill": "none", "stroke": "#527da0",
+                                  "stroke-width": ".24", "stroke-dasharray": "3 2"})
+    for notch in cut_opening.notches:
+        notch_stroke(group, notch)
 
 
 def svg(proof: Proof) -> str:
@@ -102,16 +156,15 @@ def svg(proof: Proof) -> str:
         text_at(group, x0, y0 - 4, f"{cut.graded.piece.name} / {proof.size}")
         ET.SubElement(group, "polygon", {"class": "cut", "points": pairs(cut.contour),
                                          "fill": "none", "stroke": "#172c37", "stroke-width": ".35"})
-        ET.SubElement(group, "path", {"class": "sew", "d": curve_path(cut.graded),
+        ET.SubElement(group, "path", {"class": "sew", "d": outer_curve_path(cut.graded),
                                       "fill": "none", "stroke": "#527da0",
                                       "stroke-width": ".24", "stroke-dasharray": "3 2"})
         for notch in cut.notches:
-            ET.SubElement(group, "polyline", {
-                "class": "notch", "data-edge": notch.edge, "data-name": notch.name,
-                "points": pairs([notch.tip, notch.rim]), "fill": "none",
-                "stroke": "#8d402d", "stroke-width": ".4"})
-            x, y = notch.stitch_point
-            text_at(group, x + 2, y - 2, notch.name, 3)
+            notch_stroke(group, notch)
+        graded_openings = {item.opening.id: item for item in cut.graded.openings}
+        for cut_opening in cut.openings:
+            opening_group(group, cut_opening, graded_openings[cut_opening.opening_id],
+                          proof.size)
     ET.SubElement(root, "line", {"class": "scale-reference",
                                  "x1": "18", "x2": "118",
                                  "y1": fmt(height - 20), "y2": fmt(height - 20),

@@ -68,6 +68,59 @@
           "edge": "side",
           "fraction": 0.67
         }
+      ],
+      "openings": [
+        {
+          "id": "chest-keyhole",
+          "name": "Chest keyhole",
+          "points": {
+            "key-top": [
+              52,
+              30
+            ],
+            "key-right": [
+              76,
+              52
+            ],
+            "key-bottom": [
+              52,
+              78
+            ],
+            "key-left": [
+              28,
+              52
+            ]
+          },
+          "edges": [
+            {
+              "id": "key-right",
+              "start": "key-top",
+              "end": "key-right"
+            },
+            {
+              "id": "key-bottom",
+              "start": "key-right",
+              "end": "key-bottom"
+            },
+            {
+              "id": "key-left",
+              "start": "key-bottom",
+              "end": "key-left"
+            },
+            {
+              "id": "key-top-edge",
+              "start": "key-left",
+              "end": "key-top"
+            }
+          ],
+          "notches": [
+            {
+              "name": "Fold centre",
+              "edge": "key-left",
+              "fraction": 0.5
+            }
+          ]
+        }
       ]
     },
     {
@@ -213,6 +266,18 @@
         "side-curve": [
           -8,
           -6
+        ],
+        "key-right": [
+          -4,
+          -3
+        ],
+        "key-left": [
+          4,
+          -3
+        ],
+        "key-bottom": [
+          0,
+          -6
         ]
       },
       "back": {
@@ -265,6 +330,22 @@
         "side-curve": [
           10,
           7
+        ],
+        "key-right": [
+          6,
+          4
+        ],
+        "key-left": [
+          -6,
+          4
+        ],
+        "key-bottom": [
+          0,
+          8
+        ],
+        "key-top": [
+          0,
+          -4
         ]
       },
       "back": {
